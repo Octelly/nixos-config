@@ -11,8 +11,8 @@ let
   vmDefaults = {
     # the VM disk uses ext4, not btrfs — these services would error out or
     # waste resources on an ephemeral filesystem
-    services.btrfs.autoScrub.enable = lib.mkForce false;
-    services.beesd.filesystems = lib.mkForce { };
+    services.btrfs.autoScrub.enable = lib.mkVMOverride false;
+    services.beesd.filesystems = lib.mkVMOverride { };
 
     # [9p->virtiofs]
     # virtiofs must be available in initrd to mount /nix/.ro-store
@@ -27,7 +27,7 @@ let
 
     # the serial console (ttyS0) works alongside the graphical display,
     # matching the wrapper's default --serial=mon:stdio
-    virtualisation.qemu.consoles = lib.mkForce [ "tty0" "ttyS0,115200n8" ];
+    virtualisation.qemu.consoles = lib.mkVMOverride [ "tty0" "ttyS0,115200n8" ];
 
     virtualisation = {
       # [9p->virtiofs]
@@ -81,6 +81,8 @@ let
         neededForBoot = true;
       };
     };
+
+    modules.desktop.gaming.eac.enable = lib.mkVMOverride false;
   };
 
   buildVm = name:
@@ -92,7 +94,7 @@ let
         (modulesPath + "/virtualisation/qemu-vm.nix")
         host.config.nixos.vm.extraConfig
         vmDefaults
-        { networking.hostName = lib.mkForce "${name}-vm"; }
+        { networking.hostName = lib.mkVMOverride "${name}-vm"; }
       ];
     };
 

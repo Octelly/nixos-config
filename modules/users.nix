@@ -32,7 +32,7 @@ let
       ++ lib.optional config.hardware.i2c.enable config.hardware.i2c.group
       # wireshonk
       ++ lib.optional config.programs.wireshark.enable "wireshark";
-      homeMode = "755";
+      #homeMode = "755";
       initialPassword = "gay";
       shell = v.shell or config.users.defaultUserShell;
       uid = v.uid or null;

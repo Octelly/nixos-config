@@ -11,8 +11,7 @@ in {
   config = mkIf cfg.enable {
     programs.steam = {
       enable = true;
-      #FIXME: broken currently
-      #package = pkgs.millennium-steam;
+      package = pkgs.millennium-steam;
 
       remotePlay.openFirewall = mkDefault true;
       localNetworkGameTransfers.openFirewall = mkDefault true;

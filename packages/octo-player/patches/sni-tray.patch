@@ -1,0 +1,608 @@
+diff --git a/desktop/src/main/kotlin/app/winters/octo/desktop/system/SniTray.kt b/desktop/src/main/kotlin/app/winters/octo/desktop/system/SniTray.kt
+new file mode 100644
+index 00000000..d29001af
+--- /dev/null
++++ b/desktop/src/main/kotlin/app/winters/octo/desktop/system/SniTray.kt
+@@ -0,0 +1,493 @@
++package app.winters.octo.desktop.system
++
++import org.freedesktop.dbus.DBusPath
++import org.freedesktop.dbus.Struct
++import org.freedesktop.dbus.annotations.DBusIgnore
++import org.freedesktop.dbus.annotations.DBusInterfaceName
++import org.freedesktop.dbus.annotations.Position
++import org.freedesktop.dbus.connections.impl.DBusConnection
++import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
++import org.freedesktop.dbus.interfaces.DBus
++import org.freedesktop.dbus.interfaces.DBusInterface
++import org.freedesktop.dbus.interfaces.Properties
++import org.freedesktop.dbus.messages.DBusSignal
++import org.freedesktop.dbus.types.UInt32
++import org.freedesktop.dbus.types.Variant
++import java.awt.Image
++import java.awt.image.BufferedImage
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
++
++private const val SNI_WATCHER_NAME = "org.kde.StatusNotifierWatcher"
++private const val SNI_WATCHER_PATH = "/StatusNotifierWatcher"
++private const val SNI_WATCHER_IFACE = "org.kde.StatusNotifierWatcher"
++private const val SNI_ITEM_PATH = "/StatusNotifierItem"
++private const val SNI_ITEM_IFACE = "org.kde.StatusNotifierItem"
++private const val SNI_MENU_PATH = "/menu"
++private const val SNI_MENU_IFACE = "com.canonical.dbusmenu"
++private const val SNI_BUS_PREFIX = "org.kde.StatusNotifierItem-"
++private const val SNI_MENU_ROOT_ID = 0
++private const val SNI_MENU_ROW_SIG = "(ia{sv}av)"
++
++// Octo's tray over the desktop's StatusNotifierItem: the icon, its hover
++// words and its menu are served on the session bus, and the shell draws
++// them, so no XEmbed window (and no AWT tray) is needed. That works in the
++// Wayland build and with the JVM headless; the only AWT touched here is
++// reading the pixels of the picture the tray composable already made,
++// which headless rendering does too.
++
++// The watcher on the session bus that hands tray items to the shell.
++@DBusInterfaceName(SNI_WATCHER_IFACE)
++@Suppress("FunctionName")
++interface StatusNotifierWatcher : DBusInterface {
++    fun RegisterStatusNotifierItem(service: String)
++
++    fun RegisterStatusNotifierItemHost(service: String)
++
++    fun IsStatusNotifierHostRegistered(): Boolean
++
++    fun ProtocolVersion(): Int
++}
++
++// Octo's item at /StatusNotifierItem: what the icon shows, and the clicks
++// on it. The shell re-fetches what a signal announces.
++@DBusInterfaceName(SNI_ITEM_IFACE)
++@Suppress("FunctionName")
++interface StatusNotifierItem : DBusInterface {
++    fun ContextMenu(x: Int, y: Int)
++
++    fun Activate(x: Int, y: Int)
++
++    fun SecondaryActivate(x: Int, y: Int)
++
++    fun Scroll(delta: Int, orientation: String)
++
++    // Sent when the picture changed, so the shell redraws the icon.
++    class NewIcon(path: String) : DBusSignal(path)
++
++    // Sent when the hover words changed, so the shell refetches the tooltip.
++    class NewToolTip(path: String) : DBusSignal(path)
++}
++
++// Octo's menu at /menu, in the desktop's dbusmenu shape. The revision grows
++// every time the menu changes, and a bigger revision makes the shell fetch
++// the whole layout again.
++@DBusInterfaceName(SNI_MENU_IFACE)
++@Suppress("FunctionName")
++interface DbusMenu : DBusInterface {
++    fun GetLayout(parentId: Int, recursionDepth: Int, propertyNames: List<String>): LayoutRoot
++
++    fun GetGroupProperties(ids: List<Int>, propertyNames: List<String>): GroupRoot
++
++    // Ignored: dbus-java cannot introspect a struct whose field is a Map
++    // (it maps the field with the erased raw class), and no declared shape
++    // carries the reply's a{sv} without tripping that. The desktop's
++    // dbusmenu client (KDE's) reads the menu through GetLayout alone; a
++    // client asking here is answered UnknownMethod rather than breaking the
++    // whole export.
++    @DBusIgnore
++    fun GetItemProperties(id: Int, propertyNames: List<String>): ItemRoot
++
++    fun AboutToShow(id: Int): Boolean
++
++    // The type arguments need @JvmSuppressWildcards: without them Kotlin
++    // emits a ? extends wildcard and dbus-java refuses to export the menu
++    // (see the sni probe in the packaging report).
++    fun Event(id: Int, eventId: String, data: @JvmSuppressWildcards Variant<*>, timestamp: UInt32)
++
++    // The menu moved: the shell asks for the layout again.
++    class LayoutUpdated(path: String, val revision: UInt32, val parent: Int) : DBusSignal(path, revision, parent)
++
++    // Lines whose words or enabled state moved, and the ids taken away.
++    class ItemsPropertiesUpdated(path: String, val updated: List<MenuRowState>, val removed: List<RemovedRow>) : DBusSignal(path, updated, removed)
++}
++
++// One line of the menu, as the dbusmenu spec sees it: its id, its words and
++// state, and its children each wrapped in a variant.
++class MenuRow(
++    @Position(0) private val id: Int,
++    @Position(1) private val properties: Map<String, @JvmSuppressWildcards Variant<*>>,
++    @Position(2) private val children: List<@JvmSuppressWildcards Variant<*>>,
++) : Struct()
++
++// One line's words and state, for GetGroupProperties and the news signal.
++class MenuRowState(
++    @Position(0) private val id: Int,
++    @Position(1) private val properties: Map<String, @JvmSuppressWildcards Variant<*>>,
++) : Struct()
++
++// An id whose properties were taken away with the line that had them.
++class RemovedRow(
++    @Position(0) private val id: Int,
++    @Position(1) private val properties: List<String>,
++) : Struct()
++
++// The whole menu, as GetLayout answers it: the revision, then the root row
++// for the menu itself.
++class LayoutRoot(
++    @Position(0) private val revision: UInt32,
++    @Position(1) private val root: MenuRow,
++) : Struct()
++
++// GetGroupProperties's answer: the lines asked for, then the revision.
++// The lines are an array, not a List: dbus-java maps a struct's fields
++// with the erased raw class, and a raw List is unexportable — an array
++// introspects to the same a(ia{sv}) the spec asks for.
++class GroupRoot(
++    @Position(0) private val rows: Array<MenuRowState>,
++    @Position(1) private val revision: UInt32,
++) : Struct()
++
++// GetItemProperties's answer: one line's words and state, then the revision.
++class ItemRoot(
++    @Position(0) private val properties: Map<String, @JvmSuppressWildcards Variant<*>>,
++    @Position(1) private val revision: UInt32,
++) : Struct()
++
++// One picture in an icon or tooltip, as the spec's ARGB32: the size, then
++// four bytes per pixel, alpha first and red, green, blue after it.
++class PixmapRow(
++    @Position(0) private val width: Int,
++    @Position(1) private val height: Int,
++    @Position(2) private val data: ByteArray,
++) : Struct()
++
++// A tooltip as the spec sees it: an icon name, its pictures, a title and
++// the words that go with it.
++class ToolTipData(
++    @Position(0) private val iconName: String,
++    @Position(1) private val pixmaps: List<PixmapRow>,
++    @Position(2) private val title: String,
++    @Position(3) private val description: String,
++) : Struct()
++
++// The tray icon Octo serves itself. A lost watcher is waited for through
++// `listen`, as AwtTray waits for its own tray, and the keeper's tries put
++// the item back once the desktop answers again.
++class SniTray(private val onAction: (TrayAction) -> Unit) : KeptTrayHost {
++    private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "octo-sni-tray").apply { isDaemon = true } }
++    private var connection: DBusConnection? = null
++
++    // The system's word about the watcher, passed on to the keeper.
++    private var heard: ((Boolean) -> Unit)? = null
++
++    // The item and its menu live on Octo's own name, so a restart of the
++    // desktop only has to be told where to look again.
++    private val busName = SNI_BUS_PREFIX + ProcessHandle.current().pid() + "-1"
++    private val item = SniItem(this)
++    private val menu = SniMenu(this)
++
++    // The menu's revision, kept as a plain Long: Kotlin 2.4 hides the
++    // java.lang.Number methods of the dbus types, so the counting happens
++    // here and the bus value is built where it is sent.
++    private var revision = 0L
++    private var lastImage: Image? = null
++    private var pixmap: List<PixmapRow> = emptyList()
++    private var tooltip = "Octo"
++    private var entries: List<TrayEntry> = emptyList()
++
++    // What the icon shows, read by bus threads, so kept under a lock.
++    private val lock = Any()
++
++    override fun listen(heard: (Boolean) -> Unit) {
++        this.heard = heard
++    }
++
++    override fun add(): Boolean = runCatching {
++        worker.submit<Boolean> {
++            try {
++                val bus = connection ?: openBus()
++                bus.exportObject(SNI_ITEM_PATH, item)
++                bus.exportObject(SNI_MENU_PATH, menu)
++                bus.requestBusName(busName)
++                register(bus)
++            } catch (failed: Throwable) {
++                // A bus that died mid-call is closed, so a later try opens
++                // a fresh one instead of failing on the old one forever.
++                runCatching { connection?.close() }
++                connection = null
++                throw failed
++            }
++        }.get(5, TimeUnit.SECONDS)
++    }.getOrDefault(false)
++
++    override fun present(): Boolean = runCatching {
++        worker.submit<Boolean> {
++            // Registering again is harmless, and a restarted watcher has to
++            // be told again before its shell shows Octo's icon.
++            val bus = connection ?: return@submit false
++            try {
++                register(bus)
++            } catch (failed: Throwable) {
++                runCatching { bus.close() }
++                connection = null
++                throw failed
++            }
++        }.get(5, TimeUnit.SECONDS)
++    }.getOrDefault(false)
++
++    override fun remove() {
++        later {
++            val bus = connection ?: return@later
++            runCatching { bus.releaseBusName(busName) }
++            runCatching { bus.unExportObject(SNI_ITEM_PATH) }
++            runCatching { bus.unExportObject(SNI_MENU_PATH) }
++        }
++    }
++
++    override fun close() {
++        later {
++            runCatching { connection?.releaseBusName(busName) }
++            runCatching { connection?.close() }
++            connection = null
++        }
++        worker.shutdown()
++        // Octo is quitting, so the bus gets a moment to let go, no more.
++        runCatching { worker.awaitTermination(QUIT_WAIT_MS, TimeUnit.MILLISECONDS) }
++    }
++
++    // What the icon shows, kept for the next icon made too. Nothing moves
++    // until the desktop is told, which happens off the window's thread.
++    override fun show(image: Image, tooltip: String, entries: List<TrayEntry>) {
++        val iconChanged = image !== lastImage
++        val menuChanged = entries != this.entries
++        if (!iconChanged && !menuChanged && tooltip == this.tooltip) return
++        val made = if (iconChanged) pixmapRowOf(image) else null
++        synchronized(lock) {
++            if (made != null) {
++                lastImage = image
++                pixmap = made
++            }
++            this.tooltip = tooltip
++            this.entries = entries
++            if (menuChanged) revision += 1
++        }
++        later {
++            if (made != null) announce(icon = true, menu = false)
++            if (menuChanged) announce(icon = false, menu = true)
++        }
++    }
++
++    // A click on the icon brings the window forward, as AwtTray's does.
++    fun clicked() = onAction(TrayAction.ShowWindow)
++
++    // A middle click pauses, which the spec's second activation is for.
++    fun secondaryClicked() = onAction(TrayAction.PlayPause)
++
++    // A 'clicked' event on a line becomes Octo's own action, as the AWT
++    // menu's lines do; a line that is off does nothing.
++    fun clicked(id: Int, eventId: String) {
++        if (eventId != "clicked") return
++        val entry = synchronized(lock) { entryAt(id) } as? TrayEntry.Action ?: return
++        if (entry.enabled) onAction(entry.action)
++    }
++
++    // The item's properties, as the StatusNotifierItem spec sees them. The
++    // picture rides in the message, since Octo has no icon file to name.
++    fun itemProperties(): Map<String, Variant<*>> = synchronized(lock) {
++        mapOf(
++            "Category" to Variant("ApplicationStatus"),
++            "Id" to Variant("octo"),
++            "Title" to Variant("Octo"),
++            "Status" to Variant("Active"),
++            "WindowId" to Variant(UInt32(0L)),
++            "IconThemePath" to Variant(""),
++            "IconName" to Variant(""),
++            "IconPixmap" to Variant(pixmap, "a(iiay)"),
++            "AttentionIconName" to Variant(""),
++            "AttentionIconPixmap" to Variant(emptyList<PixmapRow>(), "a(iiay)"),
++            "AttentionMovieName" to Variant(""),
++            "ToolTip" to Variant(ToolTipData("", pixmap, "Octo", tooltip)),
++            "ItemIsMenu" to Variant(false),
++            "Menu" to Variant(DBusPath(SNI_MENU_PATH)),
++        )
++    }
++
++    // The menu's own properties, which the shell reads once per menu.
++    fun menuProperties(): Map<String, Variant<*>> = synchronized(lock) {
++        mapOf(
++            "Version" to Variant(UInt32(3L)),
++            "TextDirection" to Variant("ltr"),
++            "Status" to Variant("normal"),
++            "IconThemePath" to Variant(emptyList<String>(), "as"),
++        )
++    }
++
++    // The whole menu as GetLayout answers it: the root row for the menu
++    // itself, then, unless the desktop asked for none, each line wrapped in
++    // a variant as the spec's av asks.
++    fun layoutOf(recursionDepth: Int, names: List<String>): LayoutRoot = synchronized(lock) {
++        val children = if (recursionDepth == 0) emptyList() else entries.mapIndexed { index, entry ->
++            Variant(MenuRow(index + 1, propertiesOf(entry, names), emptyList()), SNI_MENU_ROW_SIG)
++        }
++        LayoutRoot(UInt32(revision), MenuRow(SNI_MENU_ROOT_ID, mapOf("children-display" to Variant("submenu")), children))
++    }
++
++    // The lines asked for, all of them when no ids are given.
++    fun groupOf(ids: List<Int>, names: List<String>): GroupRoot = synchronized(lock) {
++        val wanted = ids.ifEmpty { entries.indices.map { it + 1 } }
++        GroupRoot(wanted.mapNotNull { id -> entryAt(id)?.let { MenuRowState(id, propertiesOf(it, names)) } }.toTypedArray(), UInt32(revision))
++    }
++
++    fun itemOf(id: Int, names: List<String>): ItemRoot = synchronized(lock) {
++        ItemRoot(entryAt(id)?.let { propertiesOf(it, names) } ?: emptyMap(), UInt32(revision))
++    }
++
++    private fun register(bus: DBusConnection): Boolean {
++        bus.getRemoteObject(SNI_WATCHER_NAME, SNI_WATCHER_PATH, StatusNotifierWatcher::class.java, true).RegisterStatusNotifierItem(busName)
++        return true
++    }
++
++    // Opens the session bus and keeps the watcher's name under watch, so a
++    // Plasma restart wakes the keeper, as AwtTray hears its own tray.
++    private fun openBus(): DBusConnection {
++        val bus = DBusConnectionBuilder.forSessionBus().build()
++        bus.addSigHandler(DBus.NameOwnerChanged::class.java) { signal ->
++            if (signal.name == SNI_WATCHER_NAME) heard?.invoke(signal.newOwner.isNotEmpty())
++        }
++        connection = bus
++        return bus
++    }
++
++    // Tells the desktop what moved, so the shell redraws the icon or fetches
++    // the menu again instead of showing stale lines.
++    private fun announce(icon: Boolean, menu: Boolean) {
++        val bus = connection ?: return
++        runCatching {
++            if (icon) {
++                bus.sendMessage(StatusNotifierItem.NewIcon(SNI_ITEM_PATH))
++                bus.sendMessage(StatusNotifierItem.NewToolTip(SNI_ITEM_PATH))
++            }
++            if (menu) {
++                val news = synchronized(lock) { revision to rowStates() }
++                bus.sendMessage(DbusMenu.LayoutUpdated(SNI_MENU_PATH, UInt32(news.first), SNI_MENU_ROOT_ID))
++                bus.sendMessage(DbusMenu.ItemsPropertiesUpdated(SNI_MENU_PATH, news.second, emptyList()))
++            }
++        }
++    }
++
++    // The lines of the menu as they are now, for the news signal.
++    private fun rowStates(): List<MenuRowState> = entries.mapIndexed { index, entry ->
++        MenuRowState(index + 1, propertiesOf(entry, emptyList()))
++    }
++
++    // The line with an id, or null; ids count up from the first line.
++    private fun entryAt(id: Int): TrayEntry? = if (id in 1..entries.size) entries[id - 1] else null
++
++    // A line's words and state: the heading names the song and cannot be
++    // clicked, a divider is a separator, and an action carries its enabled
++    // state. Only the names asked for go out, all of them when none are.
++    private fun propertiesOf(entry: TrayEntry, names: List<String>): Map<String, Variant<*>> {
++        val all = when (entry) {
++            is TrayEntry.Heading -> mapOf(
++                "type" to Variant("standard"),
++                "label" to Variant(entry.text),
++                "enabled" to Variant(false),
++            )
++            is TrayEntry.Action -> mapOf(
++                "type" to Variant("standard"),
++                "label" to Variant(entry.label),
++                "enabled" to Variant(entry.enabled),
++            )
++            TrayEntry.Divider -> mapOf("type" to Variant("separator"))
++        }
++        return if (names.isEmpty()) all else all.filterKeys { it in names }
++    }
++
++    // The icon as the spec's ARGB32 for IconPixmap: one row per picture, of
++    // its size and four bytes per pixel, alpha first. Plain image reading,
++    // so headless-safe.
++    private fun pixmapRowOf(image: Image): List<PixmapRow> = runCatching {
++        val made = image as? BufferedImage ?: BufferedImage(image.getWidth(null), image.getHeight(null), BufferedImage.TYPE_INT_ARGB).also { canvas ->
++            val pen = canvas.graphics
++            pen.drawImage(image, 0, 0, null)
++            pen.dispose()
++        }
++        val width = made.width
++        val height = made.height
++        if (width <= 0 || height <= 0) {
++            emptyList()
++        } else {
++            val pixels = made.getRGB(0, 0, width, height, null, 0, width)
++            val data = ByteArray(pixels.size * 4)
++            pixels.forEachIndexed { index, pixel ->
++                data[index * 4] = (pixel ushr 24).toByte()
++                data[index * 4 + 1] = (pixel ushr 16).toByte()
++                data[index * 4 + 2] = (pixel ushr 8).toByte()
++                data[index * 4 + 3] = pixel.toByte()
++            }
++            listOf(PixmapRow(width, height, data))
++        }
++    }.getOrDefault(emptyList())
++
++    private fun later(call: () -> Unit) {
++        if (worker.isShutdown) return
++        runCatching { worker.execute { runCatching(call) } }
++    }
++}
++
++// The item at /StatusNotifierItem, serving the tray's state. Bus threads
++// call in here, so every read goes through the tray's lock.
++class SniItem(private val tray: SniTray) : StatusNotifierItem, Properties {
++    override fun getObjectPath() = SNI_ITEM_PATH
++
++    override fun Activate(x: Int, y: Int) = tray.clicked()
++
++    override fun SecondaryActivate(x: Int, y: Int) = tray.secondaryClicked()
++
++    // The shell opens the menu itself; nothing to answer here.
++    override fun ContextMenu(x: Int, y: Int) {}
++
++    // Scrolling does nothing Octo wants.
++    override fun Scroll(delta: Int, orientation: String) {}
++
++    // The caller names the type it wants, and the value already has it —
++    // the unchecked cast is what a properties lookup is.
++    @Suppress("UNCHECKED_CAST")
++    override fun <A : Any?> Get(interfaceName: String, propertyName: String): A =
++        (if (interfaceName == SNI_ITEM_IFACE) tray.itemProperties() else emptyMap<String, Variant<*>>())[propertyName] as A
++
++    // Nothing here can be set, so a Set is dropped.
++    override fun <A : Any?> Set(interfaceName: String, propertyName: String, value: A) {}
++
++    override fun GetAll(interfaceName: String): Map<String, Variant<*>> = if (interfaceName == SNI_ITEM_IFACE) tray.itemProperties() else emptyMap()
++}
++
++// The menu at /menu, serving the tray's lines to the desktop.
++class SniMenu(private val tray: SniTray) : DbusMenu, Properties {
++    override fun getObjectPath() = SNI_MENU_PATH
++
++    override fun GetLayout(parentId: Int, recursionDepth: Int, propertyNames: List<String>) = tray.layoutOf(recursionDepth, propertyNames)
++
++    override fun GetGroupProperties(ids: List<Int>, propertyNames: List<String>) = tray.groupOf(ids, propertyNames)
++
++    override fun GetItemProperties(id: Int, propertyNames: List<String>) = tray.itemOf(id, propertyNames)
++
++    // True makes the desktop fetch the whole layout again, which is right
++    // whenever the menu may have moved.
++    override fun AboutToShow(id: Int) = true
++
++    override fun Event(id: Int, eventId: String, data: Variant<*>, timestamp: UInt32) {
++        tray.clicked(id, eventId)
++    }
++
++    @Suppress("UNCHECKED_CAST")
++    override fun <A : Any?> Get(interfaceName: String, propertyName: String): A =
++        (if (interfaceName == SNI_MENU_IFACE) tray.menuProperties() else emptyMap<String, Variant<*>>())[propertyName] as A
++
++    // Nothing here can be set, so a Set is dropped.
++    override fun <A : Any?> Set(interfaceName: String, propertyName: String, value: A) {}
++
++    override fun GetAll(interfaceName: String): Map<String, Variant<*>> = if (interfaceName == SNI_MENU_IFACE) tray.menuProperties() else emptyMap()
++}
++
++// Whether the session bus has a StatusNotifierWatcher, which is the tray to
++// reach for on Linux. A host of the system's own is asked too, since its
++// window is not AWT's and only a bus-served tray can reach it. No watcher,
++// registered host or not, means the desktop has none to offer.
++fun sniWatcherAvailable(): Boolean = runCatching {
++    DBusConnectionBuilder.forSessionBus().build().use { bus ->
++        bus.getRemoteObject(SNI_WATCHER_NAME, SNI_WATCHER_PATH, StatusNotifierWatcher::class.java, true).IsStatusNotifierHostRegistered()
++        true
++    }
++}.getOrDefault(false)
+diff --git a/desktop/src/main/kotlin/app/winters/octo/desktop/system/SystemIntegration.kt b/desktop/src/main/kotlin/app/winters/octo/desktop/system/SystemIntegration.kt
+index bf09e5d5..d16295d2 100644
+--- a/desktop/src/main/kotlin/app/winters/octo/desktop/system/SystemIntegration.kt
++++ b/desktop/src/main/kotlin/app/winters/octo/desktop/system/SystemIntegration.kt
+@@ -109,18 +109,28 @@ class SystemIntegration(
+ 
+     private val sleepWatch = if (os == DesktopOs.Linux) LinuxSleepWatch() else null
+ 
+-    val trayAvailable: Boolean = !nativeHost && runCatching { isTraySupported }.getOrDefault(false)
++    // The desktop's StatusNotifierWatcher is the tray to reach for on Linux,
++    // and its item is served on the bus, so even a window host of the
++    // system's own can have it, where AWT can not be touched. AWT's own
++    // tray is only the fallback when no watcher answers.
++    private val sniWatcher = os == DesktopOs.Linux && sniWatcherAvailable()
++    val trayAvailable: Boolean = sniWatcher || (!nativeHost && runCatching { isTraySupported }.getOrDefault(false))
+     val trayState = TrayState()
+     // The tray's icon, drawn from the vector at the size the tray asks for.
+     val trayIcon: Painter? = OctoIconPainter(FlatShape)
+ 
+-    // On Linux the desktop's tray can go away while Octo runs (GNOME
+-    // reloading its AppIndicator extension), and Compose's Tray then throws
+-    // as it leaves, so there the icon is made by hand and put back when lost.
+-    // Windows puts AWT's tray icons back itself when Explorer restarts and
+-    // the macOS menu bar stays, so both keep Compose's Tray, which also
+-    // shows their notices.
+-    private val keptTray = if (os == DesktopOs.Linux && trayAvailable) AwtTray(::onTray) else null
++    // On Linux the icon is made by hand and put back when lost: the SNI tray
++    // first, then AWT's, since the desktop's tray can go away while Octo
++    // runs (GNOME reloading its AppIndicator extension), and Compose's Tray
++    // then throws as it leaves. Windows puts AWT's tray icons back itself
++    // when Explorer restarts and the macOS menu bar stays, so both keep
++    // Compose's Tray, which also shows their notices.
++    private val keptTray: KeptTrayHost? = when {
++        os != DesktopOs.Linux -> null
++        sniWatcher -> SniTray(::onTray)
++        trayAvailable -> AwtTray(::onTray)
++        else -> null
++    }
+     private val trayKeeper = keptTray?.let { tray -> TrayKeeper(tray, onGaveUp = ::trayGaveUp).also { keeper -> tray.listen(keeper::hear) } }
+ 
+     // Whether Octo's icon is in the tray now, to bring a hidden window back from.
+@@ -515,6 +525,8 @@ class SystemIntegration(
+     override fun close() {
+         runCatching { instance?.close() }
+         runCatching { shell.close() }
++        // The SNI tray lets go of its bus name, so no dead item lingers.
++        runCatching { keptTray?.close() }
+         runCatching { session.close() }
+         runCatching { sleepWatch?.close() }
+         runCatching { notifier?.close() }
+diff --git a/desktop/src/main/kotlin/app/winters/octo/desktop/system/Tray.kt b/desktop/src/main/kotlin/app/winters/octo/desktop/system/Tray.kt
+index 7b2e4736..1498feee 100644
+--- a/desktop/src/main/kotlin/app/winters/octo/desktop/system/Tray.kt
++++ b/desktop/src/main/kotlin/app/winters/octo/desktop/system/Tray.kt
+@@ -86,6 +86,22 @@ interface TrayHost {
+     fun present(): Boolean
+ }
+ 
++// The tray the keeper keeps by hand: AWT's icon on X11, or Octo's own
++// StatusNotifierItem on the bus. Both show the same picture, hover words
++// and menu as Compose's tray, and both hear when the system's tray comes
++// or goes, which is what wakes the keeper.
++interface KeptTrayHost : TrayHost {
++    // What the icon shows, kept for the next icon made too.
++    fun show(image: Image, tooltip: String, entries: List<TrayEntry>)
++
++    // Passes on the system's word that its tray is there (true) or gone.
++    fun listen(heard: (Boolean) -> Unit)
++
++    // Lets go of anything held for the icon, when the app quits. Most
++    // trays need nothing here.
++    fun close() {}
++}
++
+ // Seconds between tries to put a lost icon back, and the tries in a row
+ // before the keeper gives up.
+ const val TRAY_RETRY_SECONDS = 3L
+@@ -166,19 +182,19 @@ class TrayKeeper(
+ // Octo's icon in the system tray, made on AWT by hand. A new icon is made
+ // for every try, and every tray call is guarded, since AWT throws on tray
+ // calls while the tray is away.
+-class AwtTray(private val onAction: (TrayAction) -> Unit) : TrayHost {
++class AwtTray(private val onAction: (TrayAction) -> Unit) : KeptTrayHost {
+     private var icon: TrayIcon? = null
+     private var image: Image? = null
+     private var tooltip = "Octo"
+     private var entries: List<TrayEntry> = emptyList()
+ 
+     // Passes on the system's word that its tray is there (true) or gone.
+-    fun listen(heard: (Boolean) -> Unit) {
++    override fun listen(heard: (Boolean) -> Unit) {
+         runCatching { SystemTray.getSystemTray().addPropertyChangeListener("systemTray") { heard(it.newValue != null) } }
+     }
+ 
+     // What the icon shows, kept for the next icon made too.
+-    fun show(image: Image, tooltip: String, entries: List<TrayEntry>) {
++    override fun show(image: Image, tooltip: String, entries: List<TrayEntry>) {
+         val menuChanged = entries != this.entries
+         this.image = image
+         this.tooltip = tooltip
+@@ -237,7 +253,7 @@ private fun screenDensity(): Density = Density(
+ // The tray icon kept by `keeper`, with the same picture, menu and tooltip as
+ // OctoTray below, drawn at the size Compose's tray uses on Linux.
+ @Composable
+-fun KeptTray(tray: AwtTray, keeper: TrayKeeper, icon: Painter, now: NowPlaying?, miniPlayerOpen: Boolean, read: CopyRunState? = null) {
++fun KeptTray(tray: KeptTrayHost, keeper: TrayKeeper, icon: Painter, now: NowPlaying?, miniPlayerOpen: Boolean, read: CopyRunState? = null) {
+     val image = remember(icon) { icon.toAwtImage(screenDensity(), LayoutDirection.Ltr, Size(22f, 22f)) }
+     val entries = trayMenu(now, miniPlayerOpen)
+     val tooltip = trayTooltip(now, read)

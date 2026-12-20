@@ -1,4 +1,4 @@
-{ pkgs, config, lib, ... }:
+{ pkgs, config, lib, self, system, ... }:
 let
   darkMode = true;
 
@@ -13,6 +13,7 @@ in
     akonadiconsole # manager (meant for debugging, only way of logging in without full PIM apps)
     kdepim-addons # integration with Digital Clock calendar widget
     kdepim-runtime # runtime
+    self.packages.${system}.rom-properties
   ];
 
   programs.plasma = {

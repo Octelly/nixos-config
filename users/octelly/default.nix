@@ -373,7 +373,11 @@ in
       #FIXME: make into a proper module
       inputs.skwd-wall.packages."${system}".default
       inputs.skwd-wall.packages."${system}".skwd-paper-plasma
-      kdePackages.qttools # skwd-wall needs on path
+      (runCommand "qdbus6" { } ''
+        mkdir -p $out/bin
+        ln -s ${kdePackages.qttools}/bin/qdbus $out/bin/qdbus6
+        ln -s ${kdePackages.qttools}/bin/qdbus $out/bin/qdbus-qt6
+      '') # skwd-wall asks for these :)
       matugen # skwd-wall needs on path
       steamcmd # skwd-wall needs on path
       zenity # skwd-wall needs on path
@@ -507,8 +511,9 @@ in
   programs.obs-studio = {
     enable = true;
     plugins = with pkgs.obs-studio-plugins; [
-      obs-vaapi
+      input-overlay
       obs-pipewire-audio-capture
+      obs-vaapi
     ];
   };
 

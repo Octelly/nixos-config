@@ -80,7 +80,10 @@
 
     millennium.url = "github:SteamClientHomebrew/Millennium?dir=packages/nix";
 
-    skwd-wall.url = "github:liixini/skwd-wall/nix";
+    skwd-wall = {
+      url = "github:liixini/skwd-wall/nix";
+      inputs.nixpkgs.follows = "unstable";
+    };
 
     zen-browser = {
       url = "github:0xc000022070/zen-browser-flake";
@@ -104,11 +107,6 @@
 
     sonora = {
       url = "github:sonorahq/sonora";
-      inputs.nixpkgs.follows = "unstable";
-    };
-
-    eden-emu = {
-      url = "github:grantimatter/eden-flake";
       inputs.nixpkgs.follows = "unstable";
     };
 
@@ -153,6 +151,15 @@
       owner = "jecaro";
       repo = "mprisqueeze";
       inputs.nixpkgs.follows = "stable";
+    };
+
+    eglantine-flake = {
+      url = "github:Eglantine-Community/Eglantine";
+    };
+
+    smileytatsu-eglantine = {
+      url = "github:SmileyTatsu/Eglantine/ed031a9e4ee5be5bc41e796593624b6e10e62562";
+      flake = false;
     };
 
     determinate.url = "https://flakehub.com/f/DeterminateSystems/determinate/*";
@@ -223,9 +230,7 @@
 
       forAllSystems = lib.genAttrs lib.systems.flakeExposed;
 
-      hostNames = builtins.attrNames (
-        builtins.removeAttrs (builtins.readDir ./hosts) [ "shared" ]
-      );
+      hostNames = builtins.attrNames (builtins.removeAttrs (builtins.readDir ./hosts) [ "shared" ]);
 
       modulesPath = "${nixpkgs}/nixos/modules";
 
@@ -233,7 +238,8 @@
     {
       inherit nixosConfigurations;
 
-      packages = forAllSystems (system:
+      packages = forAllSystems (
+        system:
         let
           # NOTE: bare pkgs — no overlays (repoConf.overlays not imported here).
           # None of repoConf's overlays touch python3Packages or virtiofsd,
@@ -241,18 +247,26 @@
           # `nixpkgs { inherit system; overlays = repoConf.overlays; }` instead.
           pkgs = import nixpkgs { inherit system; };
           vm = import ./lib/vm.nix {
-            inherit pkgs lib nixosConfigurations hostNames modulesPath;
+            inherit
+              pkgs
+              lib
+              nixosConfigurations
+              hostNames
+              modulesPath
+              ;
           };
         in
         {
           vm = vm.packages;
         }
         // (lib.filesystem.packagesFromDirectoryRecursive {
-          callPackage = pkgs.callPackage;
+          callPackage = x: args: (pkgs.callPackage x (args // { inherit inputs; }));
           directory = ./packages;
-        }));
+        })
+      );
 
-      apps = forAllSystems (system:
+      apps = forAllSystems (
+        system:
         let
           # NOTE: bare pkgs — no overlays (repoConf.overlays not imported here).
           # None of repoConf's overlays touch python3Packages or virtiofsd,
@@ -260,11 +274,18 @@
           # `nixpkgs { inherit system; overlays = repoConf.overlays; }` instead.
           pkgs = import nixpkgs { inherit system; };
           vm = import ./lib/vm.nix {
-            inherit pkgs lib nixosConfigurations hostNames modulesPath;
+            inherit
+              pkgs
+              lib
+              nixosConfigurations
+              hostNames
+              modulesPath
+              ;
           };
         in
         {
           vm = vm.apps;
-        });
+        }
+      );
     };
 }

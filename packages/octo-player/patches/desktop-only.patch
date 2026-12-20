@@ -1,0 +1,54 @@
+
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+--- a/settings.gradle.kts
++++ b/settings.gradle.kts
+@@ -23,1 +23,1 @@
+-include(":app", ":design", ":subsonic", ":shared:core", ":desktop", ":desktop-design")
++include(":subsonic", ":shared:core", ":desktop", ":desktop-design")
+diff --git a/shared/core/build.gradle.kts b/shared/core/build.gradle.kts
+--- a/shared/core/build.gradle.kts
++++ b/shared/core/build.gradle.kts
+@@ -6,8 +6,7 @@
+ plugins {
+     alias(libs.plugins.kotlin.multiplatform)
+-    alias(libs.plugins.android.kotlin.multiplatform.library)
+     alias(libs.plugins.kotlin.serialization)
+     // The lyrics engine keeps its state in Compose snapshot state; the
+     // compiler plugin gives the app the same stability information as before.
+     alias(libs.plugins.compose.compiler)
+ }
+@@ -22,11 +21,4 @@ kotlin {
+ kotlin {
+     jvmToolchain(25)
+ 
+-    android {
+-        namespace = "app.winters.octo.core"
+-        compileSdk = 37
+-        minSdk = 29
+-        // Runs the shared tests on the JVM for Android too.
+-        withHostTest {}
+-    }
+     jvm("desktop")
+diff --git a/build.gradle.kts b/build.gradle.kts
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -1,19 +1,7 @@
+-buildscript {
+-    dependencies {
+-        // Pins the Kotlin compiler used by AGP's built-in Kotlin.
+-        classpath(libs.kotlin.gradle.plugin)
+-    }
+-}
+-
+ plugins {
+-    alias(libs.plugins.android.application) apply false
+-    alias(libs.plugins.android.library) apply false
+     alias(libs.plugins.compose.compiler) apply false
+     alias(libs.plugins.kotlin.jvm) apply false
+     alias(libs.plugins.kotlin.multiplatform) apply false
+-    alias(libs.plugins.android.kotlin.multiplatform.library) apply false
+     alias(libs.plugins.compose.multiplatform) apply false
+     alias(libs.plugins.kotlin.serialization) apply false
+-    alias(libs.plugins.hilt) apply false
+-    alias(libs.plugins.ksp) apply false
+ }

@@ -1,0 +1,33 @@
+--- a/gradle/libs.versions.toml
++++ b/gradle/libs.versions.toml
+@@ -28,6 +28,9 @@
+ reorderable = "3.1.0"
+ jna = "5.19.1"
+ dbusJava = "5.2.2"
++# dbus-java logs through slf4j, which nothing in the desktop app provides:
++# slf4j-nop silences the warning every start prints.
++slf4jNop = "2.0.17"
+ bouncycastle = "1.86"
+ junit = "4.13.2"
+ # The opt-in Wayland build's window toolkit (settings.gradle.kts, -Poctowayland=true).
+@@ -96,6 +99,7 @@
+ jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
+ dbus-java-core = { group = "com.github.hypfvieh", name = "dbus-java-core", version.ref = "dbusJava" }
+ dbus-java-transport-unixsocket = { group = "com.github.hypfvieh", name = "dbus-java-transport-native-unixsocket", version.ref = "dbusJava" }
++slf4j-nop = { group = "org.slf4j", name = "slf4j-nop", version.ref = "slf4jNop" }
+ bouncycastle-prov = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncycastle" }
+ coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil" }
+ coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp", version.ref = "coil" }
+--- a/desktop/build.gradle.kts
++++ b/desktop/build.gradle.kts
+@@ -240,6 +240,10 @@
+     // D-Bus on Linux: the media controls (MPRIS), notifications and sleep.
+     implementation(libs.dbus.java.core)
+     implementation(libs.dbus.java.transport.unixsocket)
++    // dbus-java logs through slf4j, which no one else here provides: a
++    // provider on the class path keeps every start from printing slf4j's
++    // "no provider" warning.
++    runtimeOnly(libs.slf4j.nop)
+ 
+     testImplementation(libs.junit)
+     testImplementation(libs.kotlin.test)

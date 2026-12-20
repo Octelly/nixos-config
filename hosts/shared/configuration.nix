@@ -9,6 +9,9 @@
       "https://fortuneteller2k.cachix.org"
       "https://vicinae.cachix.org"
       "https://wezterm.cachix.org"
+      "https://cache.lantian.pub/lantian" # CachyOS kernel
+      "https://octelly.cachix.org" # personal testing cache
+      "https://eglantine.cachix.org"
     ];
     trusted-public-keys = [
       "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
@@ -17,6 +20,9 @@
       "fortuneteller2k.cachix.org-1:kXXNkMV5yheEQwT0I4XYh1MaCSz+qg72k8XAi2PthJI="
       "vicinae.cachix.org-1:1kDrfienkGHPYbkpNj1mWTr7Fm1+zcenzgTizIcI3oc="
       "wezterm.cachix.org-1:kAbhjYUC9qvblTE+s7S+kl5XM1zVa4skO+E/1IDWdH0="
+      "lantian:WVGO7vsRMSEN+h7Lp7kv6SAmrkEXgUGbbXm7jMDjBuQ="
+      "octelly.cachix.org-1:UNZZaL4kGnOv9qdjWbnAjDNuNl2wSr8VZm1HINKykf0="
+      "eglantine.cachix.org-1:spnvmd63vV17kJEhvwbIq1dyc+e9IrKpY/9t1mpK+x0="
     ];
     trusted-users = [
       "nixremote"
@@ -193,12 +199,17 @@
       MOZ_USE_XINPUT2 = "1";
     };
 
-    # HOME MANAGER DOCS:
-    # Note, if you use the NixOS module and have useUserPackages = true,
-    # make sure to add
-    pathsToLink = [ "/share/xdg-desktop-portal" "/share/applications" ];
-    # to your system configuration so that the portal definitions and DE
-    # provided configurations get linked.
+    pathsToLink = [
+      # HOME MANAGER DOCS:
+      # Note, if you use the NixOS module and have useUserPackages = true,
+      # make sure to add
+      "/share/xdg-desktop-portal"
+      "/share/applications"
+      # to your system configuration so that the portal definitions and DE
+      # provided configurations get linked.
+
+      "/share/zsh"
+    ];
 
     # we do a little debloating
     plasma6.excludePackages = with pkgs.kdePackages; [

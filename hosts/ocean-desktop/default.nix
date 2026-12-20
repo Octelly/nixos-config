@@ -11,7 +11,6 @@ lib.nixosSystem {
     }
 
     inputs.determinate.nixosModules.default
-    inputs.eden-emu.nixosModules.default
     inputs.home.nixosModules.home-manager
     inputs.lsfg-vk-flake.nixosModules.default
     inputs.nixpkgs-xr.nixosModules.nixpkgs-xr

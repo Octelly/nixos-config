@@ -1,0 +1,141 @@
+diff --git a/desktop/build.gradle.kts b/desktop/build.gradle.kts
+index 9a42df6d..bd55d0df 100644
+--- a/desktop/build.gradle.kts
++++ b/desktop/build.gradle.kts
+@@ -196,6 +196,81 @@ if (packsNatives) {
+     tasks.jar { exclude("$jnaFolder/**") }
+ }
+ 
++// A thin distribution for the Nix package (octo-package/package.nix): the
++// app's jar, its dependencies and the engine as plain files, with no Java
++// runtime — the Nix package hands the tree a system JDK instead (the
++// launcher, packaging/linux/octo-nix). The same tree a jpackage image
++// carries, minus the runtime, so the engine is both a loose file in
++// lib/app/resources and in the jar as the fallback (checkPackedImage).
++// The dependency jars get content-addressed names, as
++// :desktop-wayland:installDist does, so AndroidX and JetBrains artifacts
++// published under one file name keep both copies; shared jars are identical
++// bytes in both trees and hardlink in the Nix store.
++val installNixDist by tasks.registering(Sync::class) {
++    group = "compose desktop"
++    description = "Stages the thin install tree (jar, dependencies, engine, launcher) the Nix package installs."
++    from(tasks.jar) { rename { "octo.jar" } }
++    from(configurations.runtimeClasspath) {
++        into("lib")
++        eachFile {
++            val digest = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
++            name = digest.take(8).joinToString("") { "%02x".format(it) } + "-" + name
++        }
++    }
++    from(shareAppNatives) { into("lib/app/resources") }
++    from(file("icons/octo.png")) { into("lib"); rename { "Octo.png" } }
++    from(rootProject.file("LICENSE"))
++    doLast {
++        // skiko's own native, unpacked beside the engine: skiko loads it from
++        // the resources dir before it unpacks a copy into ~/.skiko, and the
++        // Nix package patches this loose copy's rpath at build time — the
++        // jar's fallback extracts into the home directory, where a nix store
++        // tree brings no libGL, libX11 or fontconfig.
++        val skikoJar = configurations.runtimeClasspath.get().files.single { it.name.startsWith("skiko-awt-runtime-linux-x64") }
++        copy {
++            from(zipTree(skikoJar)) { include("libskiko-linux-x64.so", "libskiko-linux-x64.so.sha256") }
++            into(File(destinationDir, "lib/app/resources"))
++        }
++    }
++    from("packaging/linux/octo-nix") {
++        filePermissions { unix("rwxr-xr-x") }
++        // An empty octo.discordAppId is left out entirely, as the jvmArgs
++        // above leave it out (Settings then keeps Discord out).
++        filter { line ->
++            when {
++                line.contains("@DISCORD_APP_ID@") && providers.gradleProperty("octo.discordAppId").orNull.isNullOrBlank() -> ""
++                else -> line
++                    .replace("@OCTO_VERSION@", desktopVersion)
++                    .replace("@OCTO_BUILD@", "${octoBuild ?: 0}")
++                    .replace("@GPU_CACHE_LIMIT@", providers.gradleProperty("octo.gpuCacheLimit").get())
++                    .replace("@DISCORD_APP_ID@", providers.gradleProperty("octo.discordAppId").orNull ?: "")
++            }
++        }
++        rename { "octo" }
++    }
++    into(layout.buildDirectory.dir("install/Octo"))
++}
++
++// What the Nix tree must hold: the engine as a loose file in the app
++// resources, and in the jar as the fallback when the loose copy cannot load
++// (the same two things checkPackedImage asks of a jpackage image).
++val checkNixDist by tasks.registering {
++    group = "compose desktop"
++    description = "Checks the tree installNixDist staged holds the engine loose and in the jar."
++    dependsOn(installNixDist)
++    doLast {
++        val tree = installNixDist.get().destinationDir
++        val loose = File(tree, "lib/app/resources/common/$engineLibrary")
++        if (!loose.isFile) throw GradleException("The Nix install tree has no $engineLibrary at $loose")
++        val jar = File(tree, "octo.jar")
++        val kept = ZipFile(jar).use { zip -> zip.getEntry("$jnaFolder/$engineLibrary") != null }
++        if (!kept) throw GradleException("octo.jar keeps no $jnaFolder/$engineLibrary, the fallback when the loose engine cannot load")
++        val skiko = File(tree, "lib/app/resources/libskiko-linux-x64.so")
++        if (!skiko.isFile) throw GradleException("The Nix install tree has no skiko native at $skiko")
++    }
++}
++installNixDist.configure { finalizedBy(checkNixDist) }
++
+ // The phone app's word-by-word lyrics layout, which uses nothing from
+ // Android, compiled here from the same file so the two apps lay lyrics out
+ // alike. The drawing around it is ported in lyrics/FlowingLyrics.kt.
+diff --git a/desktop/packaging/linux/octo-nix b/desktop/packaging/linux/octo-nix
+new file mode 100644
+index 00000000..dd489247
+--- /dev/null
++++ b/desktop/packaging/linux/octo-nix
+@@ -0,0 +1,49 @@
++#!/bin/sh
++# Octo's launcher for the Nix package (staged by :desktop:installNixDist, run
++# from the Nix store, normally through the bin/octo wrapper the package's
++# makeWrapper makes). It mirrors the jpackage image's Octo.cfg java-options
++# (desktop/build.gradle.kts, compose.desktop.application.jvmArgs) and keeps
++# the window on the screen: DISPLAY is kept and the app is not headless.
++set -eu
++
++APP_HOME=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
++if [ -n "${OCTO_JAVA:-}" ]; then
++    # The Nix wrapper sets OCTO_JAVA to the package's JDK; a user may
++    # override it with one of their own.
++    JAVA="$OCTO_JAVA"
++elif [ -n "${JAVA_HOME:-}" ]; then
++    JAVA="$JAVA_HOME/bin/java"
++else
++    JAVA=java
++fi
++
++# An extra place for JNA to look for libraries (the Nix wrapper points it at
++# libsecret when it is set). The expansion stays unquoted on purpose: Nix
++# store paths have no spaces, and quoting it would hand the JVM a literal
++# pair of quotes.
++JNA_PATH_FLAG=""
++if [ -n "${OCTO_JNA_PATH:-}" ]; then
++    JNA_PATH_FLAG="-Djna.library.path=$OCTO_JNA_PATH"
++fi
++
++exec "$JAVA" \
++    -Docto.version=@OCTO_VERSION@ \
++    -Docto.build=@OCTO_BUILD@ \
++    -Docto.package.nix=true \
++    -Docto.discordAppId=@DISCORD_APP_ID@ \
++    -Dskiko.gpu.resourceCacheLimit=@GPU_CACHE_LIMIT@ \
++    -Dcompose.application.resources.dir="$APP_HOME/lib/app/resources" \
++    -Dskiko.library.path="$APP_HOME/lib/app/resources" \
++    --enable-native-access=ALL-UNNAMED \
++    -Xms64m \
++    -Xmx1g \
++    -XX:+UseG1GC \
++    -XX:+UseStringDeduplication \
++    -XX:G1PeriodicGCInterval=120000 \
++    -XX:-G1PeriodicGCInvokesConcurrent \
++    -XX:MinHeapFreeRatio=10 \
++    -XX:MaxHeapFreeRatio=30 \
++    -XX:+ExplicitGCInvokesConcurrent \
++    $JNA_PATH_FLAG \
++    -cp "$APP_HOME/octo.jar:$APP_HOME/lib/*" \
++    app.winters.octo.desktop.MainKt "$@"

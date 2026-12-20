@@ -19,6 +19,7 @@
     # integrate with terminal
     enableVteIntegration = true;
 
+    enableCompletion = true;
     autocd = true;
 
     autosuggestion = {
@@ -29,16 +30,26 @@
     history = {
       append = true;
       extended = true;
+      share = true;
     };
 
     historySubstringSearch.enable = true;
-
     syntaxHighlighting.enable = true;
+
+    setOptions = [
+      "INTERACTIVE_COMMENTS"
+      "COMPLETE_IN_WORD"
+    ];
   };
 
   programs.carapace = {
     # all in one autocompletion
     # supports: https://carapace-sh.github.io/carapace-bin/completers.html
+    enable = true;
+    enableZshIntegration = true;
+  };
+
+  programs.atuin = {
     enable = true;
     enableZshIntegration = true;
   };
@@ -103,6 +114,22 @@
   };
 
   programs.zoxide = {
+    enable = true;
+    enableZshIntegration = true;
+  };
+
+  programs.direnv = {
+    enable = true;
+    enableZshIntegration = true;
+    nix-direnv.enable = true;
+  };
+
+  programs.devenv = {
+    enable = true;
+    enableZshIntegration = true;
+  };
+
+  programs.nix-your-shell = {
     enable = true;
     enableZshIntegration = true;
   };

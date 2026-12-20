@@ -1,0 +1,102 @@
+{
+  eden,
+  fetchFromGitHub,
+  lib,
+  llvmPackages_23,
+  sdl3,
+  ...
+}:
+
+let
+  version = "df2989c794cdb6b979e478c5b02ed7f565ebb443";
+
+  src = fetchFromGitHub {
+    owner = "Eglantine-Community";
+    #owner = "SmileyTatsu";
+    repo = "Eglantine";
+    rev = version;
+    hash = "sha256-ngwXYuqdk3y9ynXMRlSjG/7RmER+KE5SsLmq8x8vh0o=";
+  };
+
+  # Not packaged in nixpkgs; CPM would download it but CPMUTIL_FORCE_SYSTEM forbids that.
+  zbic = fetchFromGitHub {
+    owner = "kinnay";
+    repo = "zbic";
+    rev = "11b08f2712264bbed731545085cbd9702096ceb7";
+    hash = "sha256-pHvxa1gkUvQo6mUgmLWtj1kcu01BLdGmttZyb8ZAj/o=";
+  };
+
+  # CMakeLists.txt force-bundles zstd (identical NUP archives across platforms),
+  # so CPMUTIL_FORCE_SYSTEM can't satisfy it and CPM would download it at
+  # configure time. Fetch it as an FOD and point CPM at it via zstd_CUSTOM_DIR
+  # (rev = "33618c8" in cpmfile.json).
+  zstdSrc = fetchFromGitHub {
+    owner = "facebook";
+    repo = "zstd";
+    rev = "33618c89e511637f8a6ef955b3501766d71feb53";
+    hash = "sha256-UP99PUq8N+fmU972Jxim4f9u//T+4hRW+wuTZzWg3uI=";
+  };
+
+  # Upstream's release-binaries.yml builds the PGO jobs with clang and the
+  # eglantine.profdata committed in the repo. The profile is LLVM indexed
+  # format 14, which clang 22 and older refuse to read, so use the same LLVM
+  # major as PGO_LLVM_VERSION in that workflow.
+  pgoFlags = toString [
+    "-fprofile-use=${src}/eglantine.profdata"
+    "-Wno-backend-plugin"
+    "-Wno-profile-instr-unprofiled"
+    "-Wno-profile-instr-out-of-date"
+  ];
+
+  # Same znver3 tuning as overlays/optimised-packages.nix (gcc.arch/gcc.tune),
+  # but scoped to this derivation instead of a whole znver3 nixpkgs instance.
+  archFlags = lib.optionalString llvmPackages_23.stdenv.hostPlatform.isx86_64 "-march=znver3 -mtune=znver3";
+in
+(eden.override { stdenv = llvmPackages_23.stdenv; }).overrideAttrs (old: {
+  name = "eglantine";
+  inherit version src;
+
+  # lld is what the upstream PGO job links with. Use the wrapped LLVM
+  # binutils set rather than the bare lld package, so that -fuse-ld=lld still
+  # resolves to nixpkgs' ld-wrapper and gets RPATHs injected (same approach as
+  # nixpkgs' catboost).
+  nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ llvmPackages_23.bintools ];
+
+  buildInputs = (old.buildInputs or [ ]) ++ [ sdl3 ];
+
+  postConfigure = ""; # not bothering with compat list
+  postInstall = ""; # skip udev rules
+
+  # Bypass CPMUTIL_FORCE_SYSTEM for zbic only and point CPM at the FODs above.
+  # reshade is optional post-processing; not packaged in nixpkgs, so disable it.
+  cmakeFlags = (old.cmakeFlags or [ ]) ++ [
+    "-Dzbic_FORCE_BUNDLED=ON"
+    "-Dzbic_CUSTOM_DIR=${zbic}"
+    "-Dzstd_CUSTOM_DIR=${zstdSrc}"
+    "-DENABLE_RESHADE=OFF"
+
+    # Same configure as the Linux PGO job in
+    # .github/workflows/release-binaries.yml (ccache and the bundled
+    # SDL3/Vulkan flags are omitted because nixpkgs provides system copies).
+    "-DCMAKE_BUILD_TYPE=Release"
+    "-DBUILD_TESTING=OFF"
+    "-DYUZU_TESTS=OFF"
+    "-DYUZU_CMD=ON"
+    "-DYUZU_ROOM=OFF"
+    "-DYUZU_ROOM_STANDALONE=OFF"
+    "-DYUZU_USE_BUNDLED_QT=OFF"
+    "-DENABLE_UPDATE_CHECKER=OFF"
+    "-DUSE_DISCORD_PRESENCE=OFF"
+    # nixpkgs' eden enables LTO; the upstream PGO job does not.
+    "-DENABLE_LTO=OFF"
+
+    # PGO and znver3 for both languages, like the workflow passes its profile.
+    "-DCMAKE_C_FLAGS=${pgoFlags} ${archFlags}"
+    "-DCMAKE_CXX_FLAGS=${pgoFlags} ${archFlags} -Wno-unused-but-set-variable"
+    "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld"
+    "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld"
+    "-DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld"
+  ];
+
+  meta.mainProgram = "eglantine";
+})

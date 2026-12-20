@@ -62,8 +62,8 @@
   hardware.graphics = {
     enable = true;
     enable32Bit = true;
-    package = pkgs.stable.mesa; # FIXME: upstream Mesa is currently broken
-    package32 = pkgs.stable.pkgsi686Linux.mesa;
+    #package = pkgs.stable.mesa; # FIXME: upstream Mesa is currently broken
+    #package32 = pkgs.stable.pkgsi686Linux.mesa;
   };
 
   programs.corectrl.enable = true;
@@ -71,7 +71,7 @@
   virtualisation.waydroid.enable = true;
 
   virtualisation.vmware.host = {
-    enable = true;
+    #enable = true;
     extraConfig = ''
       # Allow unsupported device's OpenGL and Vulkan acceleration for guest vGPU
       mks.gl.allowUnsupportedDrivers = "TRUE"
@@ -336,4 +336,9 @@
   };
 
   #programs.eden.enable = true;
+
+  imports = [
+    ./hermes.nix
+    ./ccache.nix
+  ];
 }

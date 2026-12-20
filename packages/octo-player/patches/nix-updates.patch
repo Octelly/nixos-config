@@ -1,0 +1,44 @@
+--- a/desktop/src/main/kotlin/app/winters/octo/desktop/update/DesktopUpdates.kt
++++ b/desktop/src/main/kotlin/app/winters/octo/desktop/update/DesktopUpdates.kt
+@@ -53,6 +53,14 @@
+     "This is the Flatpak copy, so Flatpak keeps it up to date: use your software center, or flatpak update. " +
+         "A copy installed from a .flatpak file updates by installing the next one from Octo's releases page."
+ 
++// What a copy installed by Nix says in place of the updater: Nix replaces the
++// whole program at once, so the updater would only fight it. Both of the
++// Nix package's launchers say -Docto.package.nix=true (octo.package.nix
++// below).
++const val NIX_UPDATES =
++    "This Octo was installed by Nix, so Nix keeps it up to date: rebuild or upgrade it with Nix. " +
++        "New versions are on Octo's releases page."
++
+ // What an AppImage unpacked by hand says in place of the updater.
+ const val UNPACKED_APPIMAGE_UPDATES =
+     "This Octo runs from an AppImage's unpacked files, so it doesn't update itself. Run the AppImage itself and it does."
+@@ -66,6 +74,7 @@
+     installed: Boolean = installedProgram() != null,
+     portable: Boolean = runningFolder()?.let { File(it, PORTABLE_MARK).isFile } == true,
+     forced: Boolean = System.getProperty(FORCE_PROPERTY) == "true",
++    packaged: Boolean = System.getProperty(PACKAGED_PROPERTY) == "true",
+     hasKeys: Boolean = trustedKeys().isNotEmpty(),
+     flatpak: Boolean = inFlatpak(),
+     appImage: RunningAppImage? = runningAppImage(),
+@@ -73,6 +82,9 @@
+     replaceable: (File) -> Boolean = ::canReplaceAppImage,
+ ): UpdaterAvailability {
+     val running = PlayerVersion.parse(version) ?: return UpdaterAvailability.Off("This is a development build, so it doesn't update itself.")
++    // A Nix-installed copy can't replace the program Nix keeps, and Nix
++    // itself keeps it up to date.
++    if (packaged) return UpdaterAvailability.Off(NIX_UPDATES)
+     // A Flatpak can't run an installer, and Flatpak itself keeps it up to date.
+     if (flatpak) return UpdaterAvailability.Off(FLATPAK_UPDATES)
+     if (!hasKeys) return UpdaterAvailability.Off("This build has no key to check updates with.")
+@@ -88,6 +100,8 @@
+ }
+ 
+ const val FORCE_PROPERTY = "octo.updates.force"
++// The Nix package's launchers say this, so the updater stands down.
++const val PACKAGED_PROPERTY = "octo.package.nix"
+ const val API_PROPERTY = "octo.updates.api"
+ 
+ // The folder of the jar this runs from.
