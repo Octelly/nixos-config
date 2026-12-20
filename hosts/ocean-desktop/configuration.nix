@@ -6,6 +6,7 @@
   modules = {
     desktop = {
       gaming = {
+        eac.enable = true;
         steam.enable = true;
         olympus.enable = false;
         minecraft.enable = true;

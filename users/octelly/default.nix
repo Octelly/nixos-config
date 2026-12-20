@@ -1490,21 +1490,22 @@ in
   #  };
 
   imports = [
-    #./desktop_environments/sway
-    ./git.nix
-    ./desktop_environments/plasma
-    ./shell
-    #./lutris.nix
-    ./nvim.nix
-    #./desktop_environments/niri
     #./bitwarden-ssh-agent.nix
-    #./programs/mopidy
+    #./desktop_environments/niri
+    #./desktop_environments/sway
+    #./lutris.nix
     #./programs/emacs
+    #./programs/mopidy
+    ./addons/tinymist
+    ./desktop_environments/plasma
+    ./git.nix
+    ./nvim.nix
     ./programs/btop
+    ./programs/distrobox
     ./programs/konsole
     ./programs/opencode
     ./programs/sonora
     ./programs/vicinae
-    ./addons/tinymist
+    ./shell
   ];
 }
