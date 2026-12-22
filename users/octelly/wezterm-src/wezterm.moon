@@ -1,6 +1,6 @@
 wezterm = require 'wezterm'
 
-smart_splits = wezterm.plugin.require 'https://github.com/mrjones2014/smart-splits.nvim'
+smart_splits = wezterm.plugin.require 'https://github.com/smart-splits-nvim/backend-wezterm'
 
 wezterm.on 'update-status', (window, pane) ->
     meta = pane\get_metadata() or {}

@@ -1,8 +1,65 @@
-{ pkgs, lib, ... }:
+{ pkgs, ... }:
 {
   programs.nixvim =
+    { lib, ... }:
     let
-      mkRaw = x: { __raw = x; };
+      inherit (lib.nixvim.lua) toLuaObject;
+      inherit (lib.nixvim.utils) mkRaw;
+
+      # FIXME: top bar config bad lol :) {{{
+      globalFunctionPrefix = "topMenuCmd";
+      menus = [
+        {
+          name = "󰈔 File";
+          items = [
+            {
+              name = "󰈔 New buffer";
+              cmd = "enew";
+              rtxt = "enew";
+            }
+          ];
+        }
+        {
+          name = "󰁨 LSP";
+          items = [
+            {
+              name = "󰀦 Show diagnostic panel";
+              cmd = "Trouble diagnostics";
+            }
+            { name = "separator"; }
+            {
+              name = "󰚔 Format buffer";
+              cmd = mkRaw "vim.lsp.buf.format";
+            }
+          ];
+        }
+        {
+          name = "󰈈 View";
+          items = [
+            {
+              name = "󰋚 Notification history";
+              cmd = "Fidget history";
+            }
+          ];
+        }
+      ];
+
+      generateGlobalFunctionName = i: (globalFunctionPrefix + (builtins.toString i));
+
+      menu_buttons = (
+        lib.imap (i: x: {
+          text = "%@v:lua.${generateGlobalFunctionName i}@ ${x.name} %T";
+        }) menus
+      );
+
+      menu_cmds = (
+        lib.imap (i: x: ''
+          _G.${generateGlobalFunctionName i} = function(minwid, clicks, button, mods)
+            return require('menu').open(${toLuaObject x.items}, {mouse = true})
+          end
+        '') menus
+      );
+      # }}}
     in
     {
       enable = true;
@@ -15,13 +72,13 @@
           # syncs terminal background with theme background (OSC11)
           # NOTE: does not change opacity on Wezterm
           pname = "bg.nvim";
-          version = "2024-12-16";
+          version = "2026-02-18";
 
           src = pkgs.fetchFromGitHub {
             owner = "typicode";
             repo = "bg.nvim";
-            rev = "df916e4df2493ee302eea62185ed014ba7ca40d9";
-            hash = "sha256-H+ZFX0hE9te6qo+fzUuWngHOEf0zGyHkEIQIYvyTzTI=";
+            rev = "85da2c68409820466753b50c2e6f699517778a17";
+            hash = "sha256-s9m5OgQpehrkIU6bWj70RDEqvSzlxzpih8sRuQrtdC0=";
           };
         })
         (pkgs.vimUtils.buildVimPlugin {
@@ -36,6 +93,49 @@
             hash = "sha256-XL+O/2j7rDNT4mylD8/vX2r/9RVoMRijmIPZaoiCqow=";
           };
         })
+        (pkgs.vimUtils.buildVimPlugin {
+          pname = "menu";
+          version = "2025-06-01";
+
+          src = pkgs.fetchFromGitHub {
+            owner = "nvzone";
+            repo = "menu";
+            rev = "7a0a4a2896b715c066cfbe320bdc048091874cc6";
+            hash = "sha256-4GfQ6Mo32rsoQAXKZF9Bpnm/sms2hfbrTldpLp5ySoY=";
+          };
+
+          dependencies = [
+            (pkgs.vimUtils.buildVimPlugin {
+              pname = "volt";
+              version = "2026-10-26";
+
+              src = pkgs.fetchFromGitHub {
+                owner = "nvzone";
+                repo = "volt";
+                rev = "4351c5cd790a0d39491c4d5c75dd62d7db3d3414";
+                hash = "sha256-WJWI8qwg3HN8QgOUsSyfoJYamf9dF0JvtcZhlA9c7ec=";
+              };
+            })
+          ];
+
+          nvimSkipModules = [
+            # optional integration
+            "menus.neo-tree"
+            "menus.nvimtree"
+          ];
+        })
+        #(pkgs.vimUtils.buildVimPlugin {
+        #  # UI plugin because I cannot remember how to use my config
+        #  pname = "quickui.nvim";
+        #  version = "2026-04-26";
+
+        #  src = pkgs.fetchFromGitHub {
+        #    owner = "mjmjm0101";
+        #    repo = "quickui.nvim";
+        #    rev = "98a8179801ad1e2015b0591d30db523b407083df";
+        #    hash = "sha256-w7M8esYTP6t5zYRcP6gRFu2LQQVmiYXCrEWISXbk1Zk=";
+        #  };
+        #})
       ];
 
       globals = {
@@ -146,6 +246,8 @@
             end)
           end,
         })
+
+        ${(builtins.concatStringsSep "\n" menu_cmds)}
       '';
 
       # https://editorconfig.org/
@@ -211,7 +313,25 @@
           action = mkRaw "require('smart-splits').resize_right";
           options.silent = true;
         }
+        {
+          mode = [
+            "n"
+            "v"
+          ];
+          key = "<RightMouse>";
+          action = mkRaw ''
+            function()
+              require('menu.utils').delete_old_menus()
 
+              vim.cmd.exec '"normal! \\<RightMouse>"'
+
+              local buf = vim.api.nvim_win_get_buf(vim.fn.getmousepos().winid)
+              local options = vim.bo[buf].ft == "NvimTree" and "nvimtree" or "default"
+
+              require("menu").open(options, { mouse = true })
+            end
+          '';
+        }
       ];
 
       plugins = rec {
@@ -273,6 +393,9 @@
         # used for JRNL.sh
         zen-mode.enable = true;
 
+        # search for stuff
+        telescope.enable = true;
+
         # pretty diagnostics, references, quickfixes, etc.
         trouble.enable = true;
 
@@ -303,7 +426,7 @@
 
         # smart rename + some extras
         treesitter-refactor = {
-          #FIXME: uses a different treesitter version
+          # FIXME: uses a different treesitter version
           #enable = true;
           highlightDefinitions.enable = true;
 
@@ -355,6 +478,7 @@
                 separator = true;
               }
             ];
+            custom_areas.left = mkRaw "function() return ${toLuaObject menu_buttons} end";
           };
         };
 
