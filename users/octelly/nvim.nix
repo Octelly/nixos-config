@@ -1,7 +1,7 @@
 { pkgs, ... }:
 {
   programs.nixvim =
-    { lib, ... }:
+    { lib, config, ... }:
     let
       inherit (lib.nixvim.lua) toLuaObject;
       inherit (lib.nixvim.utils) mkRaw;
@@ -124,18 +124,21 @@
             "menus.nvimtree"
           ];
         })
-        #(pkgs.vimUtils.buildVimPlugin {
-        #  # UI plugin because I cannot remember how to use my config
-        #  pname = "quickui.nvim";
-        #  version = "2026-04-26";
+        (pkgs.vimUtils.buildVimPlugin {
+          pname = "backend-wezterm";
+          version = "2026-09-21";
 
-        #  src = pkgs.fetchFromGitHub {
-        #    owner = "mjmjm0101";
-        #    repo = "quickui.nvim";
-        #    rev = "98a8179801ad1e2015b0591d30db523b407083df";
-        #    hash = "sha256-w7M8esYTP6t5zYRcP6gRFu2LQQVmiYXCrEWISXbk1Zk=";
-        #  };
-        #})
+          src = pkgs.fetchFromGitHub {
+            owner = "smart-splits-nvim";
+            repo = "backend-wezterm";
+            rev = "ae840db696791f638c190c3e0534d2ddfcd5e6a7";
+            hash = "sha256-9kDZAoYqQMtSGAE9w70UtkW/DLUmmwVAwCxDxk8om1E=";
+          };
+
+          dependencies = with pkgs.vimPlugins; [
+            smart-splits-nvim
+          ];
+        })
       ];
 
       globals = {
@@ -211,6 +214,22 @@
           tab = "» ";
           trail = "·";
         };
+
+        # what gets saved in a session
+        sessionoptions = (
+          builtins.concatStringsSep "," [
+            "blank"
+            "buffers"
+            "curdir"
+            "folds"
+            "help"
+            "tabpages"
+            "winsize"
+            "winpos"
+            "terminal"
+            "localoptions"
+          ]
+        );
       };
 
       extraConfigLua = ''
@@ -253,6 +272,8 @@
       # https://editorconfig.org/
       editorconfig.enable = true;
 
+      # see the built-in docs
+      #   :help key-notation
       keymaps = [
         # exit terminal mode with 2x escape
         # (default keybind is something esoteric and weird)
@@ -291,27 +312,34 @@
 
         {
           mode = "n";
-          key = "<A-Left>";
+          key = "<M-Left>";
           action = mkRaw "require('smart-splits').resize_left";
           options.silent = true;
         }
         {
           mode = "n";
-          key = "<A-Down>";
+          key = "<M-Down>";
           action = mkRaw "require('smart-splits').resize_down";
           options.silent = true;
         }
         {
           mode = "n";
-          key = "<A-Up>";
+          key = "<M-Up>";
           action = mkRaw "require('smart-splits').resize_up";
           options.silent = true;
         }
         {
           mode = "n";
-          key = "<A-Right>";
+          key = "<M-Right>";
           action = mkRaw "require('smart-splits').resize_right";
           options.silent = true;
+        }
+
+        # misc
+        {
+          mode = "n";
+          key = "<C-B>";
+          action = mkRaw "require('edgy').toggle";
         }
         {
           mode = [
@@ -373,6 +401,35 @@
           };
         };
 
+        # automatic session saving and loading, like VSCode and such
+        auto-session = {
+          enable = true;
+          settings = {
+            enabled = true;
+            auto_create = true;
+            auto_restore = true;
+            auto_save = true;
+
+            pre-restore-cmds =
+              [ ]
+              ++ lib.optional config.plugins.nvim-tree.enable (
+                mkRaw "function() require('nvim-tree.api').tree.close() end"
+              );
+
+            post-restore-cmds =
+              [ ]
+              ++ lib.optional config.plugins.nvim-tree.enable (
+                mkRaw "function() require('nvim-tree.api').tree.open() end"
+              );
+
+            no-restore-cmds =
+              [ ]
+              ++ lib.optional config.plugins.nvim-tree.enable (
+                mkRaw "function() require('nvim-tree.api').tree.open() end"
+              );
+          };
+        };
+
         # formatting provided by LSPs
         lsp-format.enable = true;
 
@@ -388,16 +445,72 @@
         # better splits with support for wez, kitty, tmux
         smart-splits = {
           enable = true;
+          settings.mux.backend = "smart-splits-backend-wezterm";
         };
 
         # used for JRNL.sh
         zen-mode.enable = true;
 
         # search for stuff
-        telescope.enable = true;
+        telescope = {
+          enable = true;
+          extensions = {
+            fzf-native.enable = true;
+          };
+          settings = {
+            defaults = {
+              mappings =
+                let
+                  openWithTrouble = mkRaw "require('trouble.sources.telescope').open";
+                in
+                {
+                  i = {
+                    "<c-t>" = lib.mkIf config.plugins.trouble.enable openWithTrouble;
+                  };
+                  n = {
+                    "<c-t>" = lib.mkIf config.plugins.trouble.enable openWithTrouble;
+                  };
+                };
+            };
+          };
+        };
 
         # pretty diagnostics, references, quickfixes, etc.
-        trouble.enable = true;
+        trouble = {
+          enable = true;
+
+          settings = {
+            open_no_results = true;
+            warn_no_results = false;
+
+            win = {
+              # https://github.com/folke/trouble.nvim/blob/2013559c707ee997a205b29fb21cdde058bb9ad7/lua/trouble/view/window.lua#L4
+              position = "left";
+            };
+          };
+        };
+
+        # sidebar management
+        edgy = {
+          enable = true;
+          settings = {
+            left = [
+              {
+                ft = "NvimTree";
+                title = "Project files";
+                pinned = true;
+                open = "NvimTreeOpen";
+              }
+              {
+                ft = "trouble";
+                title = "LSP diagnostics";
+                pinned = true;
+                collapsed = true;
+                open = "Trouble diagnostics open win.position=left";
+              }
+            ];
+          };
+        };
 
         # detect tab/spaces and width
         sleuth.enable = true;
